@@ -1,0 +1,23 @@
+# Data files (too large for git)
+data/raw/
+data/processed/
+*.rds
+*.h5ad
+*.tar
+*.gz
+
+# R artifacts
+.Rhistory
+.RData
+.Rproj.user/
+targets/
+renv/library/
+
+# Results (regenerable)
+results/figures/*.png
+results/figures/*.pdf
+results/tables/*.csv
+
+# OS files
+.DS_Store
+Thumbs.db
