@@ -254,3 +254,50 @@ intersect_mitocarta <- function(deg_df, mito_symbols,
   
   return(hit)
 }
+
+
+#' Run GO and KEGG enrichment on a gene symbol list
+#'
+#' @param gene_symbols Character vector of gene symbols
+#' @param pval_cutoff Adjusted p-value cutoff (default 0.05)
+#' @return List with GO (BP/CC/MF) and KEGG results
+run_enrichment <- function(gene_symbols, pval_cutoff = 0.05) {
+  library(clusterProfiler)
+  library(org.Hs.eg.db)
+  
+  # Convert symbols to ENTREZID
+  entrez <- suppressMessages(
+    AnnotationDbi::mapIds(
+      org.Hs.eg.db,
+      keys      = gene_symbols,
+      column    = "ENTREZID",
+      keytype   = "SYMBOL",
+      multiVals = "first"
+    )
+  )
+  entrez <- na.omit(entrez)
+  message("Enrichment input: ", length(gene_symbols), " symbols -> ",
+          length(entrez), " ENTREZIDs")
+  
+  go_bp <- enrichGO(entrez, OrgDb = org.Hs.eg.db, ont = "BP",
+                    pAdjustMethod = "BH", pvalueCutoff = pval_cutoff,
+                    readable = TRUE)
+  go_cc <- enrichGO(entrez, OrgDb = org.Hs.eg.db, ont = "CC",
+                    pAdjustMethod = "BH", pvalueCutoff = pval_cutoff,
+                    readable = TRUE)
+  go_mf <- enrichGO(entrez, OrgDb = org.Hs.eg.db, ont = "MF",
+                    pAdjustMethod = "BH", pvalueCutoff = pval_cutoff,
+                    readable = TRUE)
+  kegg  <- enrichKEGG(entrez, organism = "hsa",
+                      pAdjustMethod = "BH", pvalueCutoff = pval_cutoff)
+  
+  message("GO-BP: ", nrow(as.data.frame(go_bp)), " terms")
+  message("GO-CC: ", nrow(as.data.frame(go_cc)), " terms")
+  message("GO-MF: ", nrow(as.data.frame(go_mf)), " terms")
+  message("KEGG:  ", nrow(as.data.frame(kegg)), " pathways")
+  
+  return(list(go_bp = go_bp, go_cc = go_cc, go_mf = go_mf, kegg = kegg))
+}
+
+
+
