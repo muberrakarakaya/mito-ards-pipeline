@@ -21,3 +21,5 @@ results/tables/*.csv
 # OS files
 .DS_Store
 Thumbs.db
+
+_targets/
