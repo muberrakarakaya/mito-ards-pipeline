@@ -14,8 +14,6 @@ targets/
 renv/library/
 
 # Results (regenerable)
-results/figures/*.png
-results/figures/*.pdf
 results/tables/*.csv
 
 # OS files

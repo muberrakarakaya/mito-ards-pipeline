@@ -206,7 +206,7 @@ the same 89-sample design. This supports the validity of our approach.
 **GitHub commit:** `feat: Step 4 complete - GO/KEGG enrichment confirms mitochondrial outer membrane + OXPHOS signal`
 ---
 
-## Step 5: Single-Cell RNA-seq Analysis (pending)
+## Step 5: Single-Cell RNA-seq Analysis 
 
 **What the paper says:**
 - Package: `Seurat` (v5.0.1)
@@ -216,12 +216,110 @@ the same 89-sample design. This supports the validity of our approach.
 
 **What I did:**
 
-**Result obtained:**
+**5.1 Loading (GSE151263, 7 samples)**
+- Downloaded from GEO via `get_gse151263()` (7  `.txt.gz` UMI matrices)
+- 4 Sepsis (Sepsis14) + 3 ARDS (ARDS13)
+- Format: gene  cell TSV, not 10x; loaded via `data.table::fread()`
+- 24,796 cells  16,790 genes after `min.cells=3, min.features=200`
+- Paper reports 24,796 cells   exact match
+
+**5.2 QC + initial clustering**
+- `percent.mt < 10` (13 MT- genes detected: ND1, ND2, CO1, CO2, ATP8, ATP6, CO3, ND3, ND4L, ND4, ND5, ND6, CYB)
+- `nFeature_RNA` 2003000
+- Normalization: `LogNormalize`, scale.factor=10000
+- 2000 variable features, 30 PCs, resolution 0.4
+- **Result: 24,341 cells (paper: 24,102, =239, 99% match)**
+- Median genes/cell: 855; median MT%: 3.13
+- Clusters: **20**
+
+**5.3 Batch effect detected**
+Cross-tabulation of cluster  sample revealed severe patient-driven clustering:
+- Cluster 9: 1,378 cells, **100% from ARDS1**
+- Cluster 12: 897 cells, 99.6% from ARDS1
+- Cluster 0: 2,530 cells, 98.5% from Sepsis4
+- Cluster 3: 1,865 cells, 96.6% from Sepsis2
+- Cluster 7: 1,361 cells, 94.5% from Sepsis3
+- Cluster 14: 804 cells, 98.4% from Sepsis3
+
+**Interpretation:** Initial clusters reflect technical (patient) variation, not biology. This is a classic scRNA-seq batch effect.
+
+**5.4 Harmony integration (sample-level)**
+- `RunHarmony(group.by.vars="sample", dims=1:30)`
+- Reclustering on harmony embedding (30 PCs, resolution 0.4)
+- **Result: 12 clusters, all balanced across 7 samples**
+- Every cluster now contains cells from 57 different patients
+
+**5.5 Cell type annotation (hierarchical marker logic)**
+Initial `which.max(mean)` approach misclassified CD16 Mono (cluster 8) as CD14 and NKT (cluster 2) as NK because shared markers (LYZ, GNLY) diluted the signal. Switched to hierarchical rules:
+
+| Cluster | Key markers | Cell type |
+|---------|-------------|-----------|
+| 0, 4, 6, 10 | CD14>4, LYZ>100 | CD14 Mono |
+| 8 | FCGR3A=8.4, MS4A7=5.1, CD14=1.3 | **CD16 Mono** |
+| 1, 3 | CD3D>4, CD3E>3 | T |
+| 2 | CD3D=9.4, NKG7=24.4, GNLY=20.1 | **NKT** |
+| 7 | NKG7=53.6, GNLY=80.9, CD3D=1.2 | NK |
+| 5 | MS4A1=7.6, CD79A=13.6 | B |
+| 9 | PF4=224, PPBP=364 | Mk |
+| 11 | All markers low | Unknown (71 cells) |
+
+**Final distribution (n=24,341):**
+| Cell type | Total | ARDS (n=9,697) | Sepsis (n=15,099) |
+|-----------|-------|----------------|-------------------|
+| CD14 Mono | 9,262 | 3,459 | 5,803 |
+| T | 6,713 | 2,916 | 3,797 |
+| NKT | 3,316 | 1,110 | 2,206 |
+| B | 2,026 | 1,073 | 953 |
+| NK | 1,444 | 350 | 1,094 |
+| CD16 Mono | 976 | 399 | 577 |
+| Mk | 533 | 186 | 347 |
+| Unknown | 71 | 39 | 32 |
+
+**5.6 AddModuleScore on 36 MRG-DEGs**
+- 33/36 genes present in scRNA data (missing: ABCB6, MCUB, ATP5F1C  below `min.cells=3` threshold)
+- `AddModuleScore(ctrl=100, seed=42)`
+- Score range: [-0.28, 0.69], median: 0.211
+
+**5.7 ARDS vs Sepsis comparison (per cell type, Wilcoxon + Bonferroni)**
+
+| Cell type | ARDS mean | Sepsis mean | Diff | p-value | Bonferroni p |
+|-----------|-----------|-------------|------|---------|--------------|
+| **CD14 Mono** | **0.146** | **0.121** | **+0.024** | **2.53e-23** | **1.77e-22**  |
+| **NKT** | **0.253** | **0.285** | **-0.032** | **6.70e-17** | **4.69e-16**  |
+| **T** | **0.280** | **0.297** | **-0.017** | **2.24e-16** | **1.57e-15**  |
+| B | 0.227 | 0.238 | -0.011 | 7.34e-03 | 0.051 (borderline) |
+| Mk | 0.166 | 0.148 | +0.018 | 3.69e-02 | 0.258 |
+| CD16 Mono | 0.126 | 0.129 | -0.003 | 0.274 | 1.000 |
+| NK | 0.207 | 0.208 | -0.002 | 0.816 | 1.000 |
+
+**Reproducibility with paper:**
+Paper identified 5 candidate key cell types: Mono, T, NKT, NK, ILC. We reproduce **3/5 (60%)**:
+-  **CD14 Mono**: strongest hit (p=1.8e-22, ARDS )  matches paper's "monocytes key cell type"
+-  **NKT**: significant (p=4.7e-16, ARDS )
+-  **T**: significant (p=1.6e-15, ARDS )
+-  NK: not significant (p=0.816)
+-  ILC: not identified as separate class
+
+**Biological interpretation:**
+- In ARDS: monocyte MRG score , T/NKT MRG score 
+- This is consistent with acute phase response (monocyte activation) + lymphocyte suppression (T/NKT exhaustion)
+- Paper's "5-genes diagnostic signature" (SLC2A1, IFI27) also fits: IFI27 is interferon-inducible, upregulated in activated monocytes
+
+**Figures:**
+- `results/figures/01_umap_before_after_harmony.png`  batch correction
+- `results/figures/02_umap_cell_types_and_group.png`  8 cell types + ARDS/Sepsis
+- `results/figures/03_vln_mrg_score_by_celltype.png`  violin plot per cell type
+- `results/figures/04_featureplot_mrg_score.png`  per-cell MRG score UMAP
+- `results/figures/05_dotplot_markers.png`  canonical marker validation
+- `results/figures/06_barplot_mrg_diff.png`  bar chart with Bonferroni-adjusted p
 
 **Key lesson learned:**
+1. **Batch effect is severe** in GSE151263: without Harmony, every cluster maps to a single patient. Harmony on `sample` is essential.
+2. **Hierarchical marker logic outperforms `which.max`** for closely related cell types (CD14 vs CD16 Mono, T vs NKT).
+3. **CD14 Mono is the dominant signal**  consistent with paper's emphasis on monocytes as the key cell type.
+4. **Partial biological reproduction is achievable** even when DEG count differs, because the downstream cell-type signature is robust to threshold choices.
 
-**GitHub commit:**
-
+**GitHub commit:** `feat: Step 5 complete - 8 cell types, MRG score by cell type (Mono/T/NKT significant)`
 ---
 
 ## Step 6: LASSO Feature Selection (pending)

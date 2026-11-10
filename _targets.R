@@ -1,11 +1,11 @@
 # _targets.R
 # Pipeline definition for mito-ards-pipeline reproduction
-
 library(targets)
 
 tar_option_set(packages = c("GEOquery", "Biobase", "limma",
                             "illuminaHumanv4.db", "readxl", "msigdbr",
-                            "clusterProfiler", "org.Hs.eg.db"))
+                            "clusterProfiler", "org.Hs.eg.db",
+                            "Seurat", "data.table", "Matrix"))
 
 tar_source("R/")
 
@@ -16,5 +16,10 @@ list(
   tar_target(deg_results,       run_limma_deg(gse32707)),
   tar_target(mito_genes,        get_mitocarta_genes()),
   tar_target(mrg_degs,          intersect_mitocarta(deg_results, mito_genes)),
-  tar_target(enrichment,        run_enrichment(mrg_degs$symbol))
+  tar_target(enrichment,        run_enrichment(mrg_degs$symbol)),
+  tar_target(sc_raw,            load_gse151263()),
+  tar_target(sc_qc, qc_cluster_gse151263(sc_raw)),
+  tar_target(sc_harmony, integrate_harmony(sc_qc)),
+  tar_target(sc_annot, annotate_cell_types(sc_harmony)),
+  tar_target(sc_scored, score_mrg_module(sc_annot, mrg_degs$symbol))
 )

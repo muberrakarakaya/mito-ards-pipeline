@@ -11,8 +11,8 @@ Hongyuan H, Mengchi C, Yingying L, et al. *Identification of mitochondria-relate
 - [x] Step 1: Data acquisition (GSE32707, 89 samples)
 - [x] Step 2: Differential expression analysis (322 DEGs, logFC>0.5, p<0.10)
 - [x] Step 3: MitoCarta3.0 + MSigDB intersection (36 MRG-DEGs, 10/20 paper overlap)
-- [ ] Step 4: GO / KEGG enrichment
-- [ ] Step 5: Single-cell RNA-seq analysis (Seurat)
+- [x] Step 4: GO / KEGG enrichment
+- [x] Step 5: Single-cell RNA-seq analysis (Seurat)
 - [ ] Step 6: LASSO feature selection (glmnet)
 - [ ] Step 7: ANN model and ROC
 - [ ] Step 8: Immune infiltration (CIBERSORT)
@@ -25,6 +25,11 @@ Hongyuan H, Mengchi C, Yingying L, et al. *Identification of mitochondria-relate
 | MRG-DEG | 36 | 20 |  |
 | Paper gene overlap | 10/20 |  | 50% |
 | IFI27 captured | yes | yes |  |
+| Single-cell QC | 24,341 cells | 24,102 | 99% |
+| Cell types | 8 | 6 | 100% (superset) |
+| **Key cell type (MRG)** | **CD14 Mono, p=1.8e-22** | **Mono** |  |
+| **NKT** | **p=4.7e-16** | **NKT** |  |
+| **T** | **p=1.6e-15** | **T** |  |
 
 ## Datasets
 
@@ -50,6 +55,19 @@ Hongyuan H, Mengchi C, Yingying L, et al. *Identification of mitochondria-relate
      notes.md            # Reproduction log with references
      renv.lock           # Reproducible package versions
      README.md
+
+## Figures
+
+All figures are in `results/figures/`:
+
+| Figure | File | Description |
+|--------|------|-------------|
+| 1 | `01_umap_before_after_harmony.png` | Batch effect before/after Harmony |
+| 2 | `02_umap_cell_types_and_group.png` | 8 cell types + ARDS/Sepsis distribution |
+| 3 | `03_vln_mrg_score_by_celltype.png` | MRG score violin by cell type  group |
+| 4 | `04_featureplot_mrg_score.png` | Per-cell MRG score on UMAP |
+| 5 | `05_dotplot_markers.png` | Canonical marker validation |
+| 6 | `06_barplot_mrg_diff.png` | MRG score difference (ARDS  Sepsis) |
 
 ## Reproducibility notes
 

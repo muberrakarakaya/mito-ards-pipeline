@@ -299,5 +299,265 @@ run_enrichment <- function(gene_symbols, pval_cutoff = 0.05) {
   return(list(go_bp = go_bp, go_cc = go_cc, go_mf = go_mf, kegg = kegg))
 }
 
+#' Download and extract GSE151263 raw files
+#'
+#' @param cache_dir Directory to cache the downloaded files
+#' @return Character vector of extracted file paths 
+get_gse151263 <- function(cache_dir = "data/raw/GSE151263") {
+  options(download.file.method = "libcurl")   
+  options(download.file.method.GEOquery = "libcurl")
+  
+    if (dir.exists(cache_dir) && length(list.files(cache_dir, pattern = "\\.gz$")) >= 3) {
+    message("Loading cached GSE151263 files from ", cache_dir)
+    return(list.files(cache_dir, full.names = TRUE))
+  }
+  
+  message("Downloading GSE151263 supplementary files ...")
+  dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
+  
+  url <- "https://www.ncbi.nlm.nih.gov/geo/download/?acc=GSE151263&format=file"
+  tar_file <- file.path(cache_dir, "GSE151263_RAW.tar")
+  utils::download.file(url, tar_file, mode = "wb", quiet = TRUE)
+  
+  message("Extracting ...")
+  utils::untar(tar_file, exdir = cache_dir)
+  file.remove(tar_file)
+  
+  files <- list.files(cache_dir, full.names = TRUE)
+  message("Files extracted: ", length(files))
+  print(basename(files))
+  
+  return(files)
+}
 
+
+#' Load and merge GSE151263 single-cell samples into one Seurat object
+#'
+#' @param cache_dir Directory containing extracted .txt.gz files
+#' @param min_cells Minimum cells per gene (default 3)
+#' @param min_features Minimum genes per cell (default 200)
+#' @return Merged Seurat object with $sample and $group metadata
+load_gse151263 <- function(cache_dir = "data/raw/GSE151263",
+                           min_cells = 3, min_features = 200) {
+  library(data.table)
+  library(Matrix)
+  library(Seurat)
+  
+  files <- list.files(cache_dir, pattern = "\\.txt\\.gz$", full.names = TRUE)
+  message("Found ", length(files), " sample files")
+  
+  samples <- list()
+  
+  for (f in files) {
+    sample_name <- sub("_processed_UMI\\.txt\\.gz$", "", basename(f))
+    sample_name <- sub("^GSM[0-9]+_", "", sample_name)
+    message("\nReading ", sample_name, " ...")
+    
+    # Read TSV: first column = gene names, rest = cell barcodes
+    dt <- data.table::fread(f, sep = "\t", header = TRUE,
+                            data.table = FALSE, check.names = FALSE)
+    colnames(dt)[1] <- "gene"
+    genes  <- dt$gene
+    counts <- as.matrix(dt[, -1, drop = FALSE])
+    rownames(counts) <- make.unique(genes)
+    rm(dt); invisible(gc())
+    
+    # Validate: integer counts?
+    if (any(counts != round(counts), na.rm = TRUE)) {
+      warning("Sample ", sample_name, " has non-integer values; check if data is raw UMI")
+    }
+    
+    sparse <- Matrix::Matrix(counts, sparse = TRUE)
+    rm(counts); invisible(gc())
+    
+    grp <- if (grepl("ARDS", sample_name, ignore.case = TRUE)) "ARDS" else "Sepsis"
+    
+    sobj <- CreateSeuratObject(
+      counts       = sparse,
+      project      = sample_name,
+      min.cells    = min_cells,
+      min.features = min_features
+    )
+    sobj$sample <- sample_name
+    sobj$group  <- grp
+    
+    message("  ", ncol(sobj), " cells × ", nrow(sobj), " genes (post min.cells/min.features)")
+    samples[[sample_name]] <- sobj
+    rm(sparse, sobj); invisible(gc())
+  }
+  
+  message("\nMerging ", length(samples), " samples ...")
+  merged <- merge(samples[[1]], y = samples[-1],
+                  add.cell.ids = names(samples),
+                  project = "GSE151263")
+  message("Total: ", ncol(merged), " cells × ", nrow(merged), " genes")
+  
+  return(merged)
+}
+
+#' QC + normalization + clustering for GSE151263
+#'
+#' @param sc Seurat object from load_gse151263
+#' @param min_features Minimum genes per cell (default: 200)
+#' @param max_features Maximum genes per cell (default: 3000)
+#' @param max_mt Maximum mitochondrial percentage (default: 10)
+#' @param n_variable_features Number of variable features (default: 2000)
+#' @param n_pcs Number of PCs for clustering (default: 30)
+#' @param resolution Clustering resolution (default: 0.4)
+#' @return QC'd, normalized, clustered Seurat object
+qc_cluster_gse151263 <- function(sc,
+                                 min_features = 200,
+                                 max_features = 3000,
+                                 max_mt = 10,
+                                 n_variable_features = 2000,
+                                 n_pcs = 30,
+                                 resolution = 0.4) {
+  library(Seurat)
+  
+  message("Cells before QC: ", ncol(sc))
+  
+  # 1) Compute MT percentage
+  sc[["percent.mt"]] <- PercentageFeatureSet(sc, pattern = "^MT-")
+  
+  # 2) QC filtering
+  sc <- subset(sc,
+               subset = nFeature_RNA >= min_features &
+                 nFeature_RNA <= max_features &
+                 percent.mt < max_mt)
+  
+  message("Cells after QC: ", ncol(sc))
+  message("Median genes/cell: ", median(sc$nFeature_RNA))
+  message("Median MT%: ", round(median(sc$percent.mt), 2))
+  
+  # 3) Normalization
+  sc <- NormalizeData(sc, normalization.method = "LogNormalize",
+                      scale.factor = 10000, verbose = FALSE)
+  
+  # 4) Variable features
+  sc <- FindVariableFeatures(sc, selection.method = "vst",
+                             nfeatures = n_variable_features, verbose = FALSE)
+  
+  # 5) Scaling + PCA
+  sc <- ScaleData(sc, verbose = FALSE)
+  sc <- RunPCA(sc, npcs = n_pcs, verbose = FALSE)
+  
+  # 6) Clustering + UMAP
+  sc <- FindNeighbors(sc, dims = 1:n_pcs, verbose = FALSE)
+  sc <- FindClusters(sc, resolution = resolution, verbose = FALSE)
+  sc <- RunUMAP(sc, dims = 1:n_pcs, verbose = FALSE)
+  
+  message("Clusters found: ", length(unique(sc$seurat_clusters)))
+  
+  return(sc)
+}
+
+#' Run Harmony integration on sample, then recluster
+#'
+#' @param sc Seurat object after qc_cluster_gse151263
+#' @param n_pcs Number of PCs (default: 30)
+#' @param resolution Clustering resolution (default: 0.4)
+#' @return Harmonized + reclustered Seurat object
+integrate_harmony <- function(sc, n_pcs = 30, resolution = 0.4) {
+  library(Seurat)
+  library(harmony)
+  
+  message("Running Harmony integration on 'sample' ...")
+  sc <- RunHarmony(sc, group.by.vars = "sample",
+                   dims.use = 1:n_pcs,
+                   reduction.save = "harmony",
+                   verbose = FALSE)
+  
+  message("Reclustering on Harmony embedding ...")
+  sc <- FindNeighbors(sc, reduction = "harmony", dims = 1:n_pcs, verbose = FALSE)
+  sc <- FindClusters(sc, resolution = resolution, verbose = FALSE)
+  sc <- RunUMAP(sc, reduction = "harmony", dims = 1:n_pcs,
+                reduction.name = "umap_harmony", verbose = FALSE)
+  
+  message("Clusters after Harmony: ", length(unique(sc$seurat_clusters)))
+  return(sc)
+}
+
+#' Annotate cell types using hierarchical marker logic
+#'
+#' @param sc Seurat object after integrate_harmony
+#' @return Seurat object with $cell_type metadata
+annotate_cell_types <- function(sc) {
+  library(Seurat)
+  
+  sc <- JoinLayers(sc)
+  
+  key_markers <- c("CD14", "FCGR3A", "MS4A7", "LYZ",
+                   "CD3D", "CD3E", "CD79A", "MS4A1",
+                   "NKG7", "GNLY", "KLRD1", "PPBP", "PF4")
+  
+  cm <- AverageExpression(
+    sc, features = key_markers,
+    group.by = "seurat_clusters",
+    assays = "RNA", layer = "data"
+  )$RNA
+  colnames(cm) <- sub("^g", "", colnames(cm))
+  
+  cluster_to_type <- sapply(colnames(cm), function(cl) {
+    cd14   <- cm["CD14",   cl]
+    fcgr3a <- cm["FCGR3A", cl]
+    ms4a7  <- cm["MS4A7",  cl]
+    lyz    <- cm["LYZ",    cl]
+    cd3d   <- cm["CD3D",   cl]
+    cd79a  <- cm["CD79A",  cl]
+    ms4a1  <- cm["MS4A1",  cl]
+    nkg7   <- cm["NKG7",   cl]
+    gnly   <- cm["GNLY",   cl]
+    ppbp   <- cm["PPBP",   cl]
+    pf4    <- cm["PF4",    cl]
+    
+    # Hierarchical rules (order matters)
+    if (ppbp > 100 || pf4 > 100)          return("Mk")
+    if (cd79a > 3 && ms4a1 > 3)           return("B")
+    if (fcgr3a > 3 && cd14 < 2 && lyz > 5) return("CD16 Mono")
+    if (cd14 > 2 || (lyz > 50 && fcgr3a < 3)) return("CD14 Mono")
+    if (cd3d > 5 && nkg7 > 10)             return("NKT")
+    if (cd3d > 3)                          return("T")
+    if (nkg7 > 10 || gnly > 10)            return("NK")
+    return("Unknown")
+  })
+  
+  sc$cell_type <- unname(cluster_to_type[as.character(sc$seurat_clusters)])
+  
+  message("Cell type distribution:")
+  print(table(sc$cell_type))
+  message("\nCluster -> cell type mapping:")
+  print(cluster_to_type)
+  
+  return(sc)
+}
+
+#' Score 36 MRG-DEGs per cell using AddModuleScore
+#'
+#' @param sc Annotated Seurat object
+#' @param mrg_genes Character vector of MRG-DEG symbols
+#' @return Seurat object with $mrg_score metadata
+score_mrg_module <- function(sc, mrg_genes) {
+  library(Seurat)
+  
+  # Validate: which genes are actually present?
+  present <- intersect(mrg_genes, rownames(sc))
+  missing <- setdiff(mrg_genes, rownames(sc))
+  message("MRG genes in single-cell data: ", length(present), "/", length(mrg_genes))
+  if (length(missing) > 0) {
+    message("Missing: ", paste(missing, collapse = ", "))
+  }
+  
+  sc <- AddModuleScore(sc, features = list(present),
+                       name = "mrg_score", ctrl = 100, seed = 42)
+  
+  # AddModuleScore creates column "mrg_score1"
+  sc$mrg_score <- sc$mrg_score1
+  sc$mrg_score1 <- NULL
+  
+  message("mrg_score range: [", round(min(sc$mrg_score), 2), ", ",
+          round(max(sc$mrg_score), 2), "]")
+  message("mrg_score median: ", round(median(sc$mrg_score), 3))
+  
+  return(sc)
+}
 
