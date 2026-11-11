@@ -21,5 +21,7 @@ list(
   tar_target(sc_qc, qc_cluster_gse151263(sc_raw)),
   tar_target(sc_harmony, integrate_harmony(sc_qc)),
   tar_target(sc_annot, annotate_cell_types(sc_harmony)),
-  tar_target(sc_scored, score_mrg_module(sc_annot, mrg_degs$symbol))
+  tar_target(sc_scored, score_mrg_module(sc_annot, mrg_degs$symbol)),
+  tar_target(lasso_input,  build_lasso_matrix(gse32707, mrg_degs$symbol)),
+  tar_target(lasso_result, run_lasso(lasso_input))
 )

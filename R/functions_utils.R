@@ -561,3 +561,94 @@ score_mrg_module <- function(sc, mrg_genes) {
   return(sc)
 }
 
+
+#' Build feature matrix for LASSO (samples x genes)
+#'
+#' @param gse Preprocessed ExpressionSet (probe-level, ILMN_* rownames)
+#' @param mrg_genes Character vector of MRG-DEG symbols
+#' @return List with X (samples x genes), y (binary), genes
+build_lasso_matrix <- function(gse, mrg_genes) {
+  library(illuminaHumanv4.db)
+  library(limma)
+  
+  expr <- Biobase::exprs(gse)
+  meta <- Biobase::pData(gse)
+  
+  # Step 1: Map probes to gene symbols
+  symbols <- suppressMessages(AnnotationDbi::mapIds(
+    illuminaHumanv4.db,
+    keys      = rownames(expr),
+    column    = "SYMBOL",
+    keytype   = "PROBEID",
+    multiVals = "first"
+  ))
+  valid   <- !is.na(symbols)
+  expr    <- expr[valid, ]
+  symbols <- symbols[valid]
+  
+  # Step 2: Collapse to gene-level matrix
+  gene_expr <- limma::avereps(expr, ID = symbols)
+  message("Gene-level matrix: ", nrow(gene_expr), " genes x ",
+          ncol(gene_expr), " samples")
+  
+  # Step 3: Filter to MRG-DEGs
+  genes_present <- intersect(mrg_genes, rownames(gene_expr))
+  message("LASSO input: ", length(genes_present), " of ",
+          length(mrg_genes), " genes present")
+  
+  if (length(genes_present) < 2) {
+    stop("Too few MRG-DEG genes found in expression matrix: ",
+         length(genes_present))
+  }
+  
+  X <- t(gene_expr[genes_present, , drop = FALSE])
+  y <- ifelse(meta$group == "sepsis_ARDS", 1, 0)
+  names(y) <- rownames(meta)
+  
+  message("X: ", nrow(X), " samples x ", ncol(X), " genes")
+  message("y: ", sum(y), " ARDS, ", sum(!y), " non-ARDS")
+  
+  return(list(X = X, y = y, genes = genes_present))
+}
+
+#' LASSO with k-fold cross-validation
+#'
+#' @param lasso_input Output of build_lasso_matrix
+#' @param nfolds Number of CV folds (default: 5)
+#' @param seed Random seed (default: 42)
+#' @return List with cv_fit, selected genes at both lambdas
+run_lasso <- function(lasso_input, nfolds = 5, seed = 42) {
+  library(glmnet)
+  set.seed(seed)
+  
+  X <- lasso_input$X
+  y <- lasso_input$y
+  
+  message("Running LASSO with ", nfolds, "-fold CV ...")
+  cv_fit <- cv.glmnet(X, y, family = "binomial",
+                      alpha = 1, nfolds = nfolds,
+                      type.measure = "deviance")
+  
+  get_selected <- function(lambda) {
+    coefs <- as.matrix(coef(cv_fit, s = lambda))[-1, 1]
+    names(coefs[coefs != 0])
+  }
+  
+  genes_min <- get_selected("lambda.min")
+  genes_1se <- get_selected("lambda.1se")
+  
+  message("lambda.min = ", round(cv_fit$lambda.min, 4),
+          " | genes: ", length(genes_min))
+  message("lambda.1se = ", round(cv_fit$lambda.1se, 4),
+          " | genes: ", length(genes_1se))
+  message("\nGenes at lambda.min: ", paste(genes_min, collapse = ", "))
+  message("\nGenes at lambda.1se: ", paste(genes_1se, collapse = ", "))
+  
+  return(list(
+    cv_fit     = cv_fit,
+    genes_min  = genes_min,
+    genes_1se  = genes_1se,
+    lambda_min = cv_fit$lambda.min,
+    lambda_1se = cv_fit$lambda.1se
+  ))
+}

@@ -13,7 +13,7 @@ Hongyuan H, Mengchi C, Yingying L, et al. *Identification of mitochondria-relate
 - [x] Step 3: MitoCarta3.0 + MSigDB intersection (36 MRG-DEGs, 10/20 paper overlap)
 - [x] Step 4: GO / KEGG enrichment
 - [x] Step 5: Single-cell RNA-seq analysis (Seurat)
-- [ ] Step 6: LASSO feature selection (glmnet)
+- [x] Step 6: LASSO feature selection (glmnet)
 - [ ] Step 7: ANN model and ROC
 - [ ] Step 8: Immune infiltration (CIBERSORT)
 
@@ -30,6 +30,7 @@ Hongyuan H, Mengchi C, Yingying L, et al. *Identification of mitochondria-relate
 | **Key cell type (MRG)** | **CD14 Mono, p=1.8e-22** | **Mono** |  |
 | **NKT** | **p=4.7e-16** | **NKT** |  |
 | **T** | **p=1.6e-15** | **T** |  |
+| **LASSO (lambda.min)** | 11 genes | 9 genes | 2/9 direct, IFI27  |
 
 ## Datasets
 
