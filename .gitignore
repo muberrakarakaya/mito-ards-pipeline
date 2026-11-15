@@ -21,3 +21,4 @@ results/tables/*.csv
 Thumbs.db
 
 _targets/
+.RDataTmp

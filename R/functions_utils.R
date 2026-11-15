@@ -652,3 +652,457 @@ run_lasso <- function(lasso_input, nfolds = 5, seed = 42) {
     lambda_1se = cv_fit$lambda.1se
   ))
 }
+
+#' Build model matrix for ML (11 genes x 89 samples, scaled)
+#'
+#' @param gse Preprocessed ExpressionSet
+#' @param genes Character vector of selected genes
+#' @param scale Logical: z-score scale each gene? (default TRUE for ANN)
+#' @return data.frame with genes as columns + y (0/1)
+build_model_data <- function(gse, genes, scale = TRUE) {
+  library(illuminaHumanv4.db)
+  library(limma)
+  
+  expr <- Biobase::exprs(gse)
+  meta <- Biobase::pData(gse)
+  
+  symbols <- suppressMessages(AnnotationDbi::mapIds(
+    illuminaHumanv4.db,
+    keys = rownames(expr), column = "SYMBOL",
+    keytype = "PROBEID", multiVals = "first"
+  ))
+  valid <- !is.na(symbols)
+  expr <- expr[valid, ]; symbols <- symbols[valid]
+  gene_expr <- limma::avereps(expr, ID = symbols)
+  
+  genes_present <- intersect(genes, rownames(gene_expr))
+  message("Model input: ", length(genes_present), " of ", length(genes), " genes")
+  
+  df <- as.data.frame(t(gene_expr[genes_present, , drop = FALSE]))
+  df$y <- ifelse(meta$group == "sepsis_ARDS", 1, 0)
+  
+  if (scale) {
+    gene_cols <- setdiff(colnames(df), "y")
+    df[gene_cols] <- scale(df[gene_cols])
+  }
+  
+  message("Data: ", nrow(df), " samples x ", length(genes_present), " genes")
+  message("Class balance: ", sum(df$y), " ARDS / ", sum(1 - df$y), " non-ARDS")
+  
+  return(df)
+}
+
+
+#' Train logistic regression and return ROC
+#'
+#' @param df Output of build_model_data
+#' @return List with model, predictions, roc object, AUC
+train_logistic <- function(df) {
+  library(pROC)
+  
+  model <- glm(y ~ ., data = df, family = binomial)
+  pred  <- predict(model, type = "response")
+  roc_obj <- roc(df$y, pred, quiet = TRUE)
+  
+  message("Logistic AUC: ", round(auc(roc_obj), 4))
+  return(list(model = model, pred = pred, roc = roc_obj,
+              auc = as.numeric(auc(roc_obj))))
+}
+
+
+#' Train ANN (single hidden layer) and return ROC
+#'
+#' @param df Output of build_model_data (already scaled)
+#' @param hidden Number of neurons in hidden layer (default 10, per paper)
+#' @param seed Random seed
+#' @return List with model, predictions, roc object, AUC
+train_ann <- function(df, hidden = 10, seed = 42) {
+  library(neuralnet)
+  library(pROC)
+  
+  set.seed(seed)
+  formula <- as.formula(paste("y ~", paste(setdiff(colnames(df), "y"), collapse = " + ")))
+  
+  ann <- neuralnet(formula, data = df,
+                   hidden = hidden,
+                   linear.output = FALSE,
+                   threshold = 0.01,
+                   stepmax = 1e6)
+  
+  # Predict
+  pred_matrix <- compute(ann, df[, setdiff(colnames(df), "y")])$net.result
+  pred <- as.numeric(pred_matrix)
+  
+  roc_obj <- roc(df$y, pred, quiet = TRUE)
+  
+  message("ANN AUC: ", round(auc(roc_obj), 4),
+          " (hidden=", hidden, ", steps=", ann$result.matrix["steps", 1], ")")
+  return(list(model = ann, pred = pred, roc = roc_obj,
+              auc = as.numeric(auc(roc_obj))))
+}
+
+
+#' Download and preprocess GSE66890 validation set
+#'
+#' @param gse_id Validation GEO ID (default GSE66890)
+#' @return ExpressionSet with gene symbols in rownames
+get_gse66890 <- function(gse_id = "GSE66890") {
+  options(download.file.method = "libcurl")
+  options(download.file.method.GEOquery = "libcurl")
+  
+  message("Downloading ", gse_id, " ...")
+  gse <- GEOquery::getGEO(gse_id, GSEMatrix = TRUE, getGPL = FALSE)[[1]]
+  
+  meta <- Biobase::pData(gse)
+  message("Metadata columns (first 10): ", paste(head(colnames(meta), 10), collapse = ", "))
+  message("Samples: ", nrow(meta), " | features: ", nrow(Biobase::exprs(gse)))
+  
+  return(gse)
+}
+
+
+#' Validate model on GSE66890 with training scaling parameters
+#'
+#' @param train_df Output of build_model_data (training)
+#' @param lr_model Logistic model from train_logistic
+#' @param ann_model ANN model from train_ann
+#' @param gse_val Validation ExpressionSet
+#' @param genes Gene list (lasso_result$genes_min)
+#' @return List with validation predictions + ROC + AUC
+validate_on_gse66890 <- function(train_df, lr_model, ann_model, gse_val, genes,
+                                 renormalize = FALSE) {
+  library(limma)
+  library(neuralnet)
+  library(pROC)
+  library(hugene10sttranscriptcluster.db)
+  
+  # ---- 1. Filter FIRST ----
+  meta <- Biobase::pData(gse_val)
+  label_col <- "disease state:ch1"
+  if (!label_col %in% colnames(meta)) {
+    stop("Expected column '", label_col, "' not found.")
+  }
+  
+  disease <- tolower(trimws(as.character(meta[[label_col]])))
+  keep <- disease %in% c("sepsis alone", "sepsis with ards")
+  message("Filtering: keeping ", sum(keep), " of ", length(keep), " samples")
+  
+  gse_val <- gse_val[, keep]
+  meta    <- meta[keep, , drop = FALSE]
+  y_val   <- ifelse(grepl("ards", disease[keep]), 1, 0)
+  message("Validation labels: ", sum(y_val), " ARDS / ", sum(!y_val), " non-ARDS")
+  
+  # ---- 2. Preprocess: NO re-normalization by default ----
+  expr <- Biobase::exprs(gse_val)
+  message("Raw validation range: [", round(min(expr, na.rm = TRUE), 2),
+          ", ", round(max(expr, na.rm = TRUE), 2), "]")
+  
+  if (renormalize) {
+    message("Applying normexp + log2 + quantile (NOT recommended for RMA data)")
+    qx <- as.numeric(quantile(expr, c(0, 0.25, 0.5, 0.75, 0.99, 1), na.rm = TRUE))
+    if (qx[5] > 100) {
+      expr <- limma::backgroundCorrect(expr, method = "normexp", offset = 16)
+      expr <- log2(expr)
+    }
+    expr <- limma::normalizeBetweenArrays(expr, method = "quantile")
+    message("Renormalized range: [", round(min(expr, na.rm = TRUE), 2),
+            ", ", round(max(expr, na.rm = TRUE), 2), "]")
+  } else {
+    message("Using pre-normalized values (GSE66890 is RMA-normalized per GEO metadata)")
+  }
+  
+  # ---- 3. Probe -> symbol ----
+  symbols <- suppressMessages(AnnotationDbi::mapIds(
+    hugene10sttranscriptcluster.db,
+    keys = rownames(expr), column = "SYMBOL",
+    keytype = "PROBEID", multiVals = "first"
+  ))
+  valid <- !is.na(symbols)
+  expr <- expr[valid, ]; symbols <- symbols[valid]
+  gene_expr <- limma::avereps(expr, ID = symbols)
+  message("Gene matrix: ", nrow(gene_expr), " genes x ", ncol(gene_expr), " samples")
+  
+  # ---- 4. Filter to selected genes ----
+  genes_present <- intersect(genes, rownames(gene_expr))
+  message("Genes present: ", length(genes_present), " of ", length(genes))
+  missing <- setdiff(genes, genes_present)
+  if (length(missing) > 0) {
+    message("Missing in validation: ", paste(missing, collapse = ", "))
+  }
+  
+  # ---- 5. Same training scaling ----
+  X_val <- t(gene_expr[genes_present, , drop = FALSE])
+  X_val_df <- as.data.frame(X_val)
+  for (g in genes_present) {
+    X_val_df[[g]] <- (X_val_df[[g]] - mean(train_df[[g]])) / sd(train_df[[g]])
+  }
+  
+  # ---- 6. Logistic prediction ----
+  lr_pred <- predict(lr_model, newdata = X_val_df, type = "response")
+  lr_roc  <- roc(y_val, lr_pred, quiet = TRUE)
+  message("Logistic validation AUC: ", round(auc(lr_roc), 4))
+  
+  # ---- 7. ANN prediction (only if ann_model provided) ----
+  ann_pred <- NULL
+  ann_roc  <- NULL
+  ann_auc  <- NA_real_
+  
+  if (!is.null(ann_model)) {
+    train_genes <- setdiff(colnames(train_df), "y")
+    ann_input <- matrix(0, nrow = nrow(X_val_df), ncol = length(train_genes),
+                        dimnames = list(NULL, train_genes))
+    for (g in genes_present) {
+      ann_input[, g] <- as.numeric(X_val_df[[g]])
+    }
+    
+    ann_pred <- neuralnet::compute(ann_model, ann_input)$net.result[, 1]
+    message("ann_pred range: [", round(min(ann_pred), 4), ", ",
+            round(max(ann_pred), 4), "]")
+    
+    ann_roc <- roc(y_val, ann_pred, quiet = TRUE)
+    ann_auc <- as.numeric(auc(ann_roc))
+    message("ANN validation AUC: ", round(ann_auc, 4))
+  } else {
+    message("ANN model not provided; skipping ANN validation.")
+  }
+    return(list(
+      y = y_val,
+      lr_pred = lr_pred, lr_roc = lr_roc, lr_auc = as.numeric(auc(lr_roc)),
+      ann_pred = ann_pred, ann_roc = ann_roc, ann_auc = ann_auc,
+      genes_used = genes_present
+    ))
+}
+  
+#' Build simple 2-gene model and compare with 11-gene model
+#'
+#' @param gse Training ExpressionSet
+#' @param gse_val Validation ExpressionSet
+#' @param genes_2 Two genes to test (e.g., c("IFI27", "NRGN"))
+#' @param genes_11 All 11 LASSO genes
+#' @return List with both models' train + val AUCs
+compare_models <- function(gse, gse_val,
+                           genes_2 = c("IFI27", "NRGN"),
+                           genes_11) {
+  library(pROC)
+  
+  # --- 2-gene model ---
+  message("\n=== 2-gene model: ", paste(genes_2, collapse = " + "), " ===")
+  train_2 <- build_model_data(gse, genes_2)
+  lr_2    <- train_logistic(train_2)
+  
+  val_2 <- validate_on_gse66890(train_2, lr_2$model, NULL, gse_val, genes_2)
+  
+  # --- 11-gene model (already built) ---
+  message("\n=== 11-gene model ===")
+  train_11 <- build_model_data(gse, genes_11)
+  lr_11    <- train_logistic(train_11)
+  
+  val_11 <- validate_on_gse66890(train_11, lr_11$model, NULL, gse_val, genes_11)
+  
+  # --- Summary ---
+  summary_df <- data.frame(
+    model = c("2-gene (IFI27+NRGN)", "11-gene (LASSO)"),
+    train_AUC = c(lr_2$auc, lr_11$auc),
+    val_AUC   = c(val_2$lr_auc, val_11$lr_auc),
+    drop      = c(lr_2$auc - val_2$lr_auc, lr_11$auc - val_11$lr_auc)
+  )
+  print(summary_df, row.names = FALSE)
+  
+  return(list(
+    model_2  = list(train = lr_2, val = val_2),
+    model_11 = list(train = lr_11, val = val_11),
+    summary  = summary_df
+  ))
+}
+
+#' Validate model with ComBat platform correction
+#'
+#' Combines training (Illumina) and validation (Affymetrix) expression
+#' matrices, applies ComBat with disease status as the protected biological
+#' covariate, then trains logistic regression on the corrected training data
+#' and evaluates on the corrected validation data.
+#'
+#' CAVEAT: This uses validation data during batch correction (transductive
+#' learning). It is a standard domain-adaptation approach for cross-platform
+#' gene expression, but is not a fully blind validation.
+#'
+#' @param gse_train Training ExpressionSet (GSE32707)
+#' @param gse_val Validation ExpressionSet (GSE66890, unfiltered)
+#' @param genes Genes to use (e.g., lasso_result$genes_min)
+#' @return List with AUC, ROC, and ComBat diagnostics
+validate_with_combat <- function(gse_train, gse_val, genes) {
+  library(sva)
+  library(limma)
+  library(pROC)
+  library(illuminaHumanv4.db)
+  library(hugene10sttranscriptcluster.db)
+  
+  # ---- 1. Filter validation FIRST ----
+  meta_val <- Biobase::pData(gse_val)
+  disease <- tolower(trimws(as.character(meta_val[["disease state:ch1"]])))
+  keep <- disease %in% c("sepsis alone", "sepsis with ards")
+  message("Validation filter: keeping ", sum(keep), " of ", nrow(meta_val))
+  
+  gse_val <- gse_val[, keep]
+  meta_val <- meta_val[keep, , drop = FALSE]
+  y_val <- ifelse(grepl("ards", disease[keep]), 1, 0)
+  message("Validation labels: ", sum(y_val), " ARDS / ", sum(!y_val), " non-ARDS")
+  
+  # ---- 2. Collapse training to gene level ----
+  expr_train <- Biobase::exprs(gse_train)
+  sym_train <- suppressMessages(AnnotationDbi::mapIds(
+    illuminaHumanv4.db, keys = rownames(expr_train),
+    column = "SYMBOL", keytype = "PROBEID", multiVals = "first"
+  ))
+  keep_t <- !is.na(sym_train)
+  expr_train <- expr_train[keep_t, ]; sym_train <- sym_train[keep_t]
+  gene_train <- limma::avereps(expr_train, ID = sym_train)
+  y_train <- ifelse(Biobase::pData(gse_train)$group == "sepsis_ARDS", 1, 0)
+  message("Training: ", ncol(gene_train), " samples x ", nrow(gene_train), " genes")
+  
+  # ---- 3. Collapse validation to gene level ----
+  expr_val <- Biobase::exprs(gse_val)
+  sym_val <- suppressMessages(AnnotationDbi::mapIds(
+    hugene10sttranscriptcluster.db, keys = rownames(expr_val),
+    column = "SYMBOL", keytype = "PROBEID", multiVals = "first"
+  ))
+  keep_v <- !is.na(sym_val)
+  expr_val <- expr_val[keep_v, ]; sym_val <- sym_val[keep_v]
+  gene_val <- limma::avereps(expr_val, ID = sym_val)
+  message("Validation: ", ncol(gene_val), " samples x ", nrow(gene_val), " genes")
+  
+  # ---- 4. Common genes ----
+  common <- intersect(intersect(rownames(gene_train), rownames(gene_val)), genes)
+  message("Common genes (requested ∩ present): ", length(common), "/", length(genes))
+  if (length(common) < 2) stop("Too few common genes: ", length(common))
+  
+  X_train <- gene_train[common, , drop = FALSE]
+  X_val   <- gene_val[common, , drop = FALSE]
+  
+  # ---- 5. Combine and ComBat ----
+  combined <- cbind(X_train, X_val)
+  batch <- c(rep("GSE32707", ncol(X_train)), rep("GSE66890", ncol(X_val)))
+  group_combined <- c(y_train, y_val)
+  
+  message("Running ComBat on ", ncol(combined), " samples (",
+          ncol(X_train), " train + ", ncol(X_val), " val), ",
+          length(common), " genes ...")
+  
+  mod <- model.matrix(~ group_combined)
+  combat_expr <- ComBat(combined,
+                        batch = batch,
+                        mod = mod,
+                        par.prior = TRUE,
+                        prior.plots = FALSE)
+  
+  X_train_cb <- combat_expr[, seq_len(ncol(X_train)), drop = FALSE]
+  X_val_cb   <- combat_expr[, (ncol(X_train) + 1):ncol(combat_expr), drop = FALSE]
+  
+  # ---- 6. Train logistic on ComBat-corrected training ----
+  train_df <- as.data.frame(t(X_train_cb))
+  train_df$y <- y_train
+  for (g in common) train_df[[g]] <- scale(train_df[[g]])[, 1]
+  
+  lr_model <- glm(y ~ ., data = train_df, family = binomial)
+  
+  # ---- 7. Predict on ComBat-corrected validation with training scaling ----
+  val_df <- as.data.frame(t(X_val_cb))
+  for (g in common) {
+    val_df[[g]] <- (val_df[[g]] - mean(train_df[[g]])) / sd(train_df[[g]])
+  }
+  
+  lr_pred <- predict(lr_model, newdata = val_df, type = "response")
+  lr_roc  <- roc(y_val, lr_pred, quiet = TRUE)
+  lr_auc  <- as.numeric(auc(lr_roc))
+  
+  # ---- 8. Also compute training AUC (on ComBat-corrected training) ----
+  train_pred <- predict(lr_model, type = "response")
+  train_roc  <- roc(y_train, train_pred, quiet = TRUE)
+  train_auc  <- as.numeric(auc(train_roc))
+  
+  message("ComBat-corrected training AUC: ", round(train_auc, 4))
+  message("ComBat-corrected validation AUC: ", round(lr_auc, 4))
+  
+  return(list(
+    genes = common,
+    train_auc = train_auc,
+    val_auc = lr_auc,
+    train_roc = train_roc,
+    val_roc = lr_roc,
+    val_pred = lr_pred,
+    y_val = y_val
+  ))
+}
+
+#' Run CIBERSORT immune infiltration analysis via IOBR
+#'
+#' @param gse Preprocessed ExpressionSet (training set GSE32707, probe-level)
+#' @param perm Number of permutations (default: 100)
+#' @return List with full results + comparison table
+run_cibersort_analysis <- function(gse, perm = 100) {
+  library(IOBR)
+  library(illuminaHumanv4.db)
+  library(limma)
+  
+  # ---- 1. Collapse probe -> gene ----
+  expr <- Biobase::exprs(gse)
+  symbols <- suppressMessages(AnnotationDbi::mapIds(
+    illuminaHumanv4.db, keys = rownames(expr),
+    column = "SYMBOL", keytype = "PROBEID", multiVals = "first"
+  ))
+  valid <- !is.na(symbols)
+  expr <- expr[valid, ]; symbols <- symbols[valid]
+  gene_expr <- limma::avereps(expr, ID = symbols)
+  message("Gene matrix: ", nrow(gene_expr), " genes x ", ncol(gene_expr), " samples")
+  
+  # ---- 2. Run CIBERSORT via IOBR ----
+  message("Running CIBERSORT via IOBR (perm=", perm, ") ...")
+  res <- deconvo_tme(eset = gene_expr,
+                     method = "cibersort",
+                     arrays = TRUE,
+                     perm = perm)
+  
+  # IOBR returns samples x cell types + ID column
+  results_df <- as.data.frame(res)
+  if ("ID" %in% colnames(results_df)) {
+    rownames(results_df) <- results_df$ID
+    results_df$ID <- NULL
+  }
+  
+  # ---- 3. Add group metadata ----
+  meta <- Biobase::pData(gse)
+  results_df$group  <- meta$group[match(rownames(results_df), rownames(meta))]
+  results_df$sample <- rownames(results_df)
+  
+  # ---- 4. Per-cell-type comparison ----
+  cell_types <- setdiff(colnames(results_df),
+                        c("group", "sample", "P-value", "Correlation", "RMSE"))
+  
+  comparison_list <- lapply(cell_types, function(ct) {
+    ards     <- results_df[[ct]][results_df$group == "sepsis_ARDS"]
+    non_ards <- results_df[[ct]][results_df$group == "sepsis_non_ARDS"]
+    if (length(ards) < 3 || length(non_ards) < 3) return(NULL)
+    
+    wt <- wilcox.test(ards, non_ards, exact = FALSE)
+    data.frame(
+      cell_type     = ct,
+      mean_ARDS     = round(mean(ards, na.rm = TRUE), 4),
+      mean_non_ARDS = round(mean(non_ards, na.rm = TRUE), 4),
+      diff          = round(mean(ards, na.rm = TRUE) - mean(non_ards, na.rm = TRUE), 4),
+      p_value       = signif(wt$p.value, 3)
+    )
+  })
+  comparison_df <- do.call(rbind, comparison_list)
+  comparison_df <- comparison_df[order(comparison_df$p_value), ]
+  comparison_df$p_adj_Bonf <- signif(
+    p.adjust(comparison_df$p_value, method = "bonferroni"), 3
+  )
+  
+  message("\n=== CIBERSORT Immune Infiltration (top 10) ===")
+  print(head(comparison_df, 10), row.names = FALSE)
+  
+  return(list(
+    cibersort_results = results_df,
+    comparison        = comparison_df
+  ))
+}

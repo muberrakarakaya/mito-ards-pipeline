@@ -14,8 +14,8 @@ Hongyuan H, Mengchi C, Yingying L, et al. *Identification of mitochondria-relate
 - [x] Step 4: GO / KEGG enrichment
 - [x] Step 5: Single-cell RNA-seq analysis (Seurat)
 - [x] Step 6: LASSO feature selection (glmnet)
-- [ ] Step 7: ANN model and ROC
-- [ ] Step 8: Immune infiltration (CIBERSORT)
+- [x] Step 7: ANN model and ROC
+- [x] Step 8: Immune infiltration (CIBERSORT)
 
 ## Key results so far
 
@@ -31,6 +31,8 @@ Hongyuan H, Mengchi C, Yingying L, et al. *Identification of mitochondria-relate
 | **NKT** | **p=4.7e-16** | **NKT** |  |
 | **T** | **p=1.6e-15** | **T** |  |
 | **LASSO (lambda.min)** | 11 genes | 9 genes | 2/9 direct, IFI27  |
+| CIBERSORT B naive (ARDSnon) | +0.003 () |  |  direction |
+| CIBERSORT NK resting (ARDSnon) | 0.018 () |  |  direction |
 
 ## Datasets
 
