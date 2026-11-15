@@ -1,0 +1,31 @@
+cff-version: 1.2.0
+message: "If you use this pipeline in your work, please cite both this repository and the original paper."
+authors:
+  - family-names: "Karakaya"
+    given-names: "Mberra"
+title: "mito-ards-pipeline: A Reproducible Pipeline for Identifying Mitochondria-Related Biomarkers in ARDS"
+version: 1.0.0
+date-released: "2026-11-15"
+url: "https://github.com/muberrakarakaya/mito-ards-pipeline"
+repository-code: "https://github.com/muberrakarakaya/mito-ards-pipeline"
+license: MIT
+keywords:
+  - bioinformatics
+  - ARDS
+  - sepsis
+  - mitochondria
+  - reproduction
+  - R
+references:
+  - type: article
+    title: "Identification of mitochondria-related biomarkers for acute respiratory distress syndrome"
+    authors:
+      - family-names: "Hongyuan"
+        given-names: "Huang"
+      - family-names: "Mengchi"
+        given-names: "Chen"
+      - family-names: "Yingying"
+        given-names: "Liang"
+    journal: "Scientific Reports"
+    year: 2025
+    doi: "10.1038/s41598-025-13448-8"

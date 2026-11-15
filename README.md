@@ -82,3 +82,30 @@ showing that published DEG counts for GSE32707 range from 242 to 863.
 
     renv::restore()
     targets::tar_make()
+## References
+
+### Original paper
+
+Hongyuan H, Mengchi C, Yingying L, et al. Identification of mitochondria-related biomarkers for acute respiratory distress syndrome. *Scientific Reports*. 2025;15:28221. doi:10.1038/s41598-025-13448-8
+
+### Methodological references (DEG count comparisons on GSE32707)
+
+1. Xu N, Guo H, Li X, Zhao Q, Li J. A Five-Genes Based Diagnostic Signature for Sepsis-Induced ARDS. *Pathology & Oncology Research*. 2021;27:580801. doi:10.3389/pore.2021.580801
+2. Fu L, et al. Identification of CD19+ B Cell as a Diagnostic Biomarker in Sepsis-Induced ARDS. *Journal of Inflammation Research*. 2025;18:245261. doi:10.2147/JIR.S491238
+3. Chen X, et al. Identification of key immune genes for sepsis-induced ARDS based on bioinformatics analysis. *Bioengineered*. 2021;13(1):697708. doi:10.1080/21655979.2021.2012621
+4. Gao L, Liu T, Li X. Identification and analysis of the endoplasmic reticulum stress hub genes in sepsis-associated ARDS. *Scientific Reports*. 2025;15:31007. doi:10.1038/s41598-025-16644-8
+5. Liu J, et al. Identification of Diagnostic Biomarkers and Therapeutic Targets Related to Neutrophil Extracellular Traps in Sepsis-Associated ARDS. *Journal of Inflammation Research*. 2025;18:11451162. doi:10.2147/JIR.S495371
+6. Liang Q, Qin X, Yao Y, Fan J, Huang H. Analysis of selected diagnostic biomarkers and immune cell changes in ARDS based on electrochemical sensors. *Microchemical Journal*. 2026;225:118034. doi:10.1016/j.microc.2026.118034
+7. Zhang Y, et al. Exploring potential key genes and mitotic catastrophe-associated correlates in sepsis-induced ARDS. *International Immunopharmacology*. 2026;186:117073. doi:10.1016/j.intimp.2026.117073
+
+### Software packages
+
+[Buraya `grateful::cite_packages()` ktsn yaptr]
+
+### Datasets
+
+- GSE32707 (training)  NCBI GEO
+- GSE66890 (validation)  NCBI GEO
+- GSE151263 (single-cell)  NCBI GEO
+- MitoCarta3.0  Broad Institute
+- MSigDB  Broad Institute
